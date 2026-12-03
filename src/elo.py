@@ -59,6 +59,7 @@ pra isso aqui -- ver aviso equivalente no site e no README.
 from __future__ import annotations
 
 import sys
+from math import comb
 from pathlib import Path
 
 import numpy as np
@@ -147,6 +148,62 @@ def played_through_round(
 
 # ------------------------------------------------------- monte carlo
 
+def _binom_pmf(k: int, n: np.ndarray, p: float) -> np.ndarray:
+    """P(k sucessos em n tentativas) elemento a elemento sobre n. Zero
+    onde n < k. Sem scipy de proposito: n aqui e numero de gols de uma
+    partida (<=10), math.comb da conta e nao entra dependencia nova."""
+    n = np.asarray(n, dtype=int)
+    out = np.zeros(len(n), dtype=float)
+    ok = n >= k
+    if not ok.any():
+        return out
+    c = np.array([comb(int(v), k) for v in n[ok]], dtype=float)
+    out[ok] = c * (p ** k) * ((1.0 - p) ** (n[ok] - k))
+    return out
+
+
+def live_score_weights(
+    pools: dict[str, np.ndarray], p_home: float, p_draw: float, p_away: float,
+    hg_now: int, ag_now: int, frac: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Distribuicao do placar FINAL de uma partida EM ANDAMENTO, dado
+    que ela esta hg_now-ag_now com `frac` do tempo ja corrido.
+
+    Nenhum modelo de gol novo entra aqui -- e o mesmo balde de placares
+    reais que `simulate_remainder` ja usa, so reponderado por Bayes:
+
+      prior(placar)      = P(classe do placar pelo Davidson) / tamanho do balde da classe
+      verossimilhanca    = P(estar hg_now-ag_now agora | o jogo termina H-A)
+
+    Com gols espalhados de forma aproximadamente uniforme ao longo do
+    jogo, quantos dos H gols do mandante ja sairam aos `frac` do tempo e
+    Binomial(H, frac) -- dai a verossimilhanca ser o produto das duas
+    binomiais. Os dois extremos caem certo sozinhos: frac=0 nao
+    repondera nada (volta ao prior pre-jogo) e frac=1 colapsa no placar
+    atual, que vira o unico placar final possivel.
+
+    shortcut: gol uniforme no tempo ignora que o 2o tempo tem mais gol
+    que o 1o; corrigir exige distribuicao de minuto de gol, que a
+    football-data.org nao da no plano gratis.
+    """
+    scores = np.vstack([pools["home"], pools["draw"], pools["away"]])
+    prior = np.concatenate([
+        np.full(len(pools["home"]), p_home / max(len(pools["home"]), 1)),
+        np.full(len(pools["draw"]), p_draw / max(len(pools["draw"]), 1)),
+        np.full(len(pools["away"]), p_away / max(len(pools["away"]), 1)),
+    ])
+    w = prior * _binom_pmf(hg_now, scores[:, 0], frac) * _binom_pmf(ag_now, scores[:, 1], frac)
+
+    total = w.sum()
+    if total <= 0:
+        # Placar atual fora do balde historico (goleada rara, ou frac=1
+        # com placar que nunca aconteceu em 2023-2025): o jogo vira o
+        # proprio placar, sem sorteio. Melhor que cair pro prior, que
+        # ignoraria o que ja aconteceu em campo.
+        return np.array([[hg_now, ag_now]], dtype=int), np.array([1.0])
+    return scores, w / total
+
+
 def simulate_remainder(
     ratings: dict[int, float],
     stats: dict[int, dict[str, float]],
@@ -157,10 +214,18 @@ def simulate_remainder(
     hfa: float,
     nu: float,
     n_sims: int,
+    live: dict[int, tuple[int, int, float]] | None = None,
 ) -> tuple[dict[int, dict[str, float]], dict[str, np.ndarray]]:
     """Simula o restante da temporada n_sims vezes. Ratings e placar
     evoluem DENTRO de cada simulacao conforme os resultados sorteados
-    (nada de rating estatico)."""
+    (nada de rating estatico).
+
+    `live` (opcional, usado so por src/ao_vivo.py) mapeia match_id ->
+    (gols mandante agora, gols visitante agora, fracao do jogo ja
+    corrida) para as partidas EM ANDAMENTO. Elas continuam sendo
+    sorteadas como qualquer jogo restante, so que do placar final
+    condicionado ao que ja esta em campo (ver live_score_weights).
+    Sem `live`, o comportamento e identico ao de antes."""
     n_teams = len(teams)
     idx = {t: i for i, t in enumerate(teams)}
 
@@ -170,29 +235,51 @@ def simulate_remainder(
     goal_diff = np.tile(np.array([stats[t]["goal_diff"] for t in teams]), (n_sims, 1))
     goals_for = np.tile(np.array([stats[t]["goals_for"] for t in teams]), (n_sims, 1))
 
-    fixtures = list(zip(remaining["home_team_id"].astype(int), remaining["away_team_id"].astype(int)))
+    fixtures = list(zip(
+        remaining["match_id"].astype(int),
+        remaining["home_team_id"].astype(int),
+        remaining["away_team_id"].astype(int),
+    ))
 
-    for home, away in fixtures:
+    for mid, home, away in fixtures:
         hi, ai = idx[home], idx[away]
         r_home, r_away = rating_mat[:, hi], rating_mat[:, ai]
 
         e_home = expected_home(r_home, r_away, hfa)
-        p_home, p_draw, _ = davidson_probs(r_home, r_away, hfa, nu)
+        p_home, p_draw, p_away = davidson_probs(r_home, r_away, hfa, nu)
 
-        u = RNG.random(n_sims)
-        is_home = u < p_home
-        is_draw = (~is_home) & (u < p_home + p_draw)
-        is_away = ~(is_home | is_draw)
+        em_andamento = live.get(mid) if live else None
+        if em_andamento is None:
+            u = RNG.random(n_sims)
+            is_home = u < p_home
+            is_draw = (~is_home) & (u < p_home + p_draw)
+            is_away = ~(is_home | is_draw)
 
-        hg = np.empty(n_sims, dtype=int)
-        ag = np.empty(n_sims, dtype=int)
-        for mask, pool in ((is_home, pools["home"]), (is_draw, pools["draw"]), (is_away, pools["away"])):
-            n = int(mask.sum())
-            if n == 0:
-                continue
-            picks = RNG.integers(0, len(pool), size=n)
-            hg[mask] = pool[picks, 0]
-            ag[mask] = pool[picks, 1]
+            hg = np.empty(n_sims, dtype=int)
+            ag = np.empty(n_sims, dtype=int)
+            for mask, pool in ((is_home, pools["home"]), (is_draw, pools["draw"]), (is_away, pools["away"])):
+                n = int(mask.sum())
+                if n == 0:
+                    continue
+                picks = RNG.integers(0, len(pool), size=n)
+                hg[mask] = pool[picks, 0]
+                ag[mask] = pool[picks, 1]
+        else:
+            hg_now, ag_now, frac = em_andamento
+            # Rating e igual em todas as simulacoes neste ponto: jogo em
+            # andamento e o mais antigo da lista cronologica de
+            # restantes, nenhum sorteio anterior mexeu no rating dele.
+            # Por isso a media sobre as simulacoes e o proprio valor.
+            scores, w = live_score_weights(
+                pools, float(p_home.mean()), float(p_draw.mean()), float(p_away.mean()),
+                hg_now, ag_now, frac,
+            )
+            picks = RNG.choice(len(scores), size=n_sims, p=w)
+            hg = scores[picks, 0]
+            ag = scores[picks, 1]
+            is_home = hg > ag
+            is_draw = hg == ag
+            is_away = hg < ag
 
         s_home = np.where(is_home, 1.0, np.where(is_draw, 0.5, 0.0))
 

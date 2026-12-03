@@ -1,0 +1,100 @@
+name: ao-vivo
+
+# Acompanhamento da rodada em tempo real. NAO e o pipeline (ingest ->
+# elo -> derived -> build_site), que continua rodando seg/qui e
+# continua sendo o unico dono de data/ e docs/index.html.
+#
+# Este aqui so roda src/ao_vivo.py, que nao grava parquet nenhum, e
+# publica docs/ao-vivo.json num branch orfao chamado "ao-vivo". O
+# branch separado e de proposito: commit no main dispara build do
+# GitHub Pages, e o limite e ~10 builds por hora -- publicando de
+# minuto em minuto, o Pages engasgaria e o historico do main viraria
+# um log de placar. O site busca o JSON por raw.githubusercontent.com,
+# que serve o branch direto, sem build nenhum.
+#
+# Disparo manual (aba Actions > ao-vivo > Run workflow) e o caminho
+# principal num dia de jogo. O agendamento e so uma rede: cron do
+# Actions atrasa (as vezes 15-20 min) e nao da pra confiar nele pra
+# pegar o apito inicial.
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutos:
+        description: "Por quantos minutos acompanhar"
+        default: "210"
+      intervalo:
+        description: "Segundos entre atualizacoes"
+        default: "60"
+  schedule:
+    # 23:40 UTC (20:40 BRT), antes dos jogos de 21:30. O proprio script
+    # sai na hora se nao houver jogo em campo nem apito inicial proximo.
+    - cron: "40 23 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ao-vivo
+  cancel-in-progress: false
+
+jobs:
+  acompanhar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Acompanhar a rodada
+        env:
+          FOOTBALL_DATA_TOKEN: ${{ secrets.FOOTBALL_DATA_TOKEN }}
+          MINUTOS: ${{ inputs.minutos || '210' }}
+          INTERVALO: ${{ inputs.intervalo || '60' }}
+        run: |
+          set -u
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Branch orfao: a arvore de trabalho continua inteira (o script
+          # precisa de data/raw/matches.parquet), mas so o JSON fica
+          # versionado nele. Force-push a cada passada mantem o branch
+          # com um commit so, em vez de um por minuto.
+          git checkout --orphan ao-vivo
+          git rm -rf --cached . -q
+
+          fim=$(( $(date +%s) + MINUTOS * 60 ))
+          primeiro=1
+
+          while [ "$(date +%s)" -lt "$fim" ]; do
+            if python src/ao_vivo.py --once; then
+              git add -f docs/ao-vivo.json
+              if [ "$primeiro" = "1" ]; then
+                git commit -q -m "ao vivo"
+                primeiro=0
+              else
+                git commit -q --amend -m "ao vivo $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+              fi
+              git push -f -q origin ao-vivo
+            else
+              echo "passada falhou, tentando de novo no proximo ciclo"
+            fi
+
+            # Sem jogo em campo e sem apito inicial nas proximas 2h, o
+            # proprio script marca "seguir":false -- encerra em vez de
+            # queimar runner ate o fim. Le o JSON ja gravado, sem gastar
+            # uma chamada a mais na API.
+            if ! grep -q '"seguir":true' docs/ao-vivo.json; then
+              echo "nada em campo e nenhum jogo proximo, encerrando"
+              break
+            fi
+
+            sleep "$INTERVALO"
+          done

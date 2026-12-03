@@ -726,6 +726,33 @@ table.tbl tr.edge td{border-bottom:1px solid var(--line-2);box-shadow:inset 0 -1
   }
   .draw{stroke-dashoffset:0}
 }
+
+/* ===== ao vivo ===== */
+#v-aovivo .avgrid{display:grid;gap:var(--s3);margin-top:var(--s4);
+  grid-template-columns:repeat(auto-fill,minmax(250px,1fr))}
+#v-aovivo .avjogo{background:var(--surface);border:1px solid var(--line);
+  border-radius:var(--r-md);padding:var(--s3) var(--s4)}
+#v-aovivo .avjogo.live{border-color:var(--accent)}
+#v-aovivo .avtop{display:flex;justify-content:space-between;align-items:center;
+  font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-4)}
+#v-aovivo .avtop .tick{color:var(--accent);font-weight:600}
+#v-aovivo .avlado{display:flex;justify-content:space-between;align-items:baseline;
+  gap:var(--s3);margin-top:var(--s2)}
+#v-aovivo .avlado .n{font-size:15px}
+#v-aovivo .avlado .g{font-family:var(--f-serif);font-size:24px;line-height:1}
+#v-aovivo .avlado.perde{color:var(--ink-4)}
+#v-aovivo .avprob{display:flex;height:6px;border-radius:var(--r-pill);overflow:hidden;
+  margin-top:var(--s3);background:var(--surface-3)}
+#v-aovivo .avprob i{display:block;height:100%}
+#v-aovivo .avproble{display:flex;justify-content:space-between;font-size:11px;
+  color:var(--ink-4);margin-top:var(--s1)}
+#v-aovivo .avdisputa{display:grid;gap:var(--s2);margin-top:var(--s4)}
+#v-aovivo .avlinha{display:flex;align-items:center;gap:var(--s3);
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--r-sm);
+  padding:var(--s2) var(--s3);font-size:14px}
+#v-aovivo .avlinha .nome{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#v-aovivo .avlinha .val{font-variant-numeric:tabular-nums;font-weight:600}
+#v-aovivo .avvazio{color:var(--ink-3);margin-top:var(--s4)}
 </style>
 </head>
 <body>
@@ -796,6 +823,30 @@ document.documentElement.dataset.theme=t;}catch(e){document.documentElement.data
   <p class="note">Pontos acumulados de quem lidera a tabela, rodada a rodada. As linhas
     claras são as temporadas anteriores; a atual aparece em destaque, dá pra ver se
     esse Brasileirão está mais apertado ou mais folgado que os últimos.</p>
+</section>
+
+<!-- ===================== AO VIVO ===================== -->
+<section class="view" id="v-aovivo" aria-labelledby="h-aovivo">
+  <div class="head">
+    <p class="eyebrow" id="eyeAoVivo"></p>
+    <h1 id="h-aovivo">A rodada ao vivo</h1>
+    <p class="lede">Os jogos em campo agora, e o que cada placar faz com a projeção do
+      modelo. As 10 mil simulações rodam de novo a cada atualização, já contando o
+      que está acontecendo em campo.</p>
+  </div>
+
+  <div class="avvazio" id="avVazio" hidden></div>
+
+  <h2 class="sec" id="avSecJogos" hidden>Os jogos</h2>
+  <div class="avgrid" id="avJogos"></div>
+
+  <h2 class="sec" id="avSecDisputa" hidden>O que ainda está em jogo</h2>
+  <div class="avdisputa" id="avDisputa"></div>
+  <p class="note" id="avNotaDisputa" hidden></p>
+
+  <h2 class="sec" id="avSecTabela" hidden>A tabela, contando o que está em campo</h2>
+  <div class="tablewrap"><table class="tbl" id="avTabela"><caption class="vh">Classificação ao vivo</caption></table></div>
+  <p class="note" id="avNota" hidden></p>
 </section>
 
 <!-- ===================== TABELA ===================== -->
@@ -2816,9 +2867,164 @@ function renderComo(){
 }
 
 /* ============================================================
+   ao vivo -- busca o JSON que src/ao_vivo.py grava e repinta
+   ============================================================ */
+/* O JSON vive num branch so dele (ao-vivo), fora do branch do site:
+   assim o acompanhamento publica de minuto em minuto sem disparar um
+   build do Pages por atualizacao (o limite e 10/hora) e sem encher o
+   historico do main. O caminho relativo fica de reserva pra quando o
+   arquivo estiver junto do site (rodada local, ou fetch bloqueado). */
+const AOVIVO_URLS = [
+  'https://raw.githubusercontent.com/V1N1nam/Fora-da-Sumula/ao-vivo/ao-vivo.json',
+  './ao-vivo.json'
+];
+const AOVIVO_INTERVALO = 60000;
+let AV = null, avTimer = null, avErros = 0;
+
+async function avBuscar(){
+  for (const base of AOVIVO_URLS){
+    try {
+      const r = await fetch(base + '?t=' + Date.now(), {cache: 'no-store'});
+      if (r.ok) return await r.json();
+    } catch (e) { /* offline, CORS ou arquivo ausente: tenta o proximo */ }
+  }
+  return null;
+}
+
+function avHora(iso){
+  const d = new Date(iso);
+  return isNaN(d) ? '' : d.toLocaleTimeString('pt-BR', {hour: '2-digit', minute: '2-digit'});
+}
+
+function avEstadoJogo(j){
+  if (j.estado === 'encerrado') return 'encerrado';
+  if (j.estado === 'ao_vivo') return j.minuto ? j.minuto + "'" : 'em campo';
+  if (j.estado === 'fora') return 'adiado';
+  return avHora(j.hora);
+}
+
+function avCardJogo(j){
+  const vivo = j.estado === 'ao_vivo';
+  const temPlacar = j.gm !== null && j.gv !== null;
+  const gm = temPlacar ? j.gm : '', gv = temPlacar ? j.gv : '';
+  const perdeC = temPlacar && j.gm < j.gv ? ' perde' : '';
+  const perdeF = temPlacar && j.gv < j.gm ? ' perde' : '';
+  const p = (j.p || [0, 0, 0]).map(v => v * 100);
+  const r = maiorResto(p);
+  return `<div class="avjogo${vivo ? ' live' : ''}">
+    <div class="avtop"><span>${esc(avEstadoJogo(j))}</span>
+      ${vivo ? '<span class="tick">ao vivo</span>' : ''}</div>
+    <div class="avlado${perdeC}"><span class="n">${esc(j.mandante)}</span><span class="g">${gm}</span></div>
+    <div class="avlado${perdeF}"><span class="n">${esc(j.visitante)}</span><span class="g">${gv}</span></div>
+    <div class="avprob" role="img" aria-label="casa ${r[0]}%, empate ${r[1]}%, fora ${r[2]}%">
+      <i style="background:var(--accent);width:${p[0].toFixed(1)}%"></i>
+      <i style="background:var(--surface-3);width:${p[1].toFixed(1)}%"></i>
+      <i style="background:var(--ink);width:${p[2].toFixed(1)}%"></i>
+    </div>
+    <div class="avproble"><span>${r[0]}%</span><span>empate ${r[1]}%</span><span>${r[2]}%</span></div>
+  </div>`;
+}
+
+/* Clube cuja vaga ainda nao esta resolvida: alguma das tres disputas
+   entre 0 e 100 (o corte de 0,05% e a resolucao de 10 mil simulacoes). */
+function avEmDisputa(t){
+  return ['titulo', 'g4', 'z4'].filter(m => t[m] > 0.0005 && t[m] < 0.9995);
+}
+
+const AV_ROTULO = {titulo: 'título', g4: 'G4', z4: 'Z4'};
+const AV_COR = {titulo: 'var(--accent)', g4: 'var(--blue)', z4: 'var(--red)'};
+
+function avPintarDisputa(d){
+  const linhas = [];
+  for (const m of ['titulo', 'g4', 'z4']){
+    const times = d.times.filter(t => t[m] > 0.0005 && t[m] < 0.9995)
+      .sort((a, b) => b[m] - a[m]);
+    for (const t of times){
+      linhas.push(`<div class="avlinha">
+        <span style="color:${AV_COR[m]};font-size:11px;text-transform:uppercase;letter-spacing:.06em">${AV_ROTULO[m]}</span>
+        <span class="nome">${esc(t.nome)}</span>
+        ${deltaHTML(t['d_' + m] * 100)}
+        <span class="val">${pct1(t[m])}</span>
+      </div>`);
+    }
+  }
+  $('#avDisputa').innerHTML = linhas.join('') ||
+    `<p class="avvazio">Nada em aberto: título, G4 e Z4 já estão definidos dentro das ${d.nsim.toLocaleString('pt-BR')} simulações.</p>`;
+  $('#avNotaDisputa').hidden = !linhas.length;
+  $('#avNotaDisputa').innerHTML = `A variação é em relação ao começo da rodada ${d.rodada},
+    antes de qualquer jogo dela. Uma disputa some desta lista quando a chance bate
+    0% ou 100% nas ${d.nsim.toLocaleString('pt-BR')} simulações.`;
+}
+
+function avPintarTabela(d){
+  const zona = t => t.pos <= 4 ? 'var(--accent)' : t.pos <= 6 ? 'var(--blue)'
+    : t.pos >= d.times.length - 3 ? 'var(--red)' : 'transparent';
+  $('#avTabela').innerHTML = `<thead><tr>
+      <th>#</th><th>Clube</th><th class="num">P</th><th class="num">J</th>
+      <th class="num">SG</th><th class="num">G4</th><th class="num">Z4</th></tr></thead>
+    <tbody>${d.times.map(t => `<tr>
+      <td><span style="display:inline-block;width:3px;height:14px;vertical-align:-2px;
+        margin-right:6px;background:${zona(t)}"></span>${t.pos}</td>
+      <td>${esc(t.nome)}</td>
+      <td class="num">${t.pts}</td><td class="num">${t.j}</td>
+      <td class="num">${sgn(t.sg)}</td>
+      <td class="num">${pct(t.g4)}</td><td class="num">${pct(t.z4)}</td>
+    </tr>`).join('')}</tbody>`;
+}
+
+function avPintar(d){
+  const temJogos = d && d.jogos && d.jogos.length;
+  ['#avSecJogos', '#avSecDisputa', '#avSecTabela', '#avNota'].forEach(s => { $(s).hidden = !temJogos; });
+  $('#avVazio').hidden = !!temJogos;
+
+  if (!temJogos){
+    $('#avVazio').innerHTML = d
+      ? 'Nenhum jogo nesta rodada ainda.'
+      : `Sem dado ao vivo agora. O acompanhamento publica enquanto a rodada acontece;
+         fora disso, a <a href="#/corrida">corrida</a> tem a projeção da última carga.`;
+    $('#eyeAoVivo').innerHTML = '<span>fora do ar</span>';
+    return;
+  }
+
+  const rot = {ao_vivo: 'rodada em andamento', antes: 'rodada ainda não começou', encerrada: 'rodada encerrada'}[d.estado];
+  $('#eyeAoVivo').innerHTML =
+    `<span>Rodada ${d.rodada}</span><span class="dv"></span><span>${rot}</span>` +
+    `<span class="dv"></span><span>atualizado ${avHora(d.ts)}</span>`;
+
+  $('#avJogos').innerHTML = d.jogos.map(avCardJogo).join('');
+  avPintarDisputa(d);
+  avPintarTabela(d);
+  $('#avNota').innerHTML = `Pontos e jogos já contam o placar de quem está em campo,
+    então esta tabela anda antes da oficial. As chances saem de ${d.nsim.toLocaleString('pt-BR')}
+    simulações do que falta, com cada jogo em andamento preso ao placar que ele tem agora.`;
+}
+
+let avJaDirecionou = false;
+async function avAtualizar(){
+  const d = await avBuscar();
+  if (d) { AV = d; avErros = 0; }
+  else { avErros++; }
+  /* quem abre o site com a rodada rolando cai direto no ao vivo -- so
+     quando nao pediu pagina nenhuma na URL, e so na primeira carga. */
+  if (!avJaDirecionou && AV && AV.estado === 'ao_vivo' && !location.hash){
+    avJaDirecionou = true;
+    go('aovivo');
+  }
+  if (!$('#v-aovivo').classList.contains('on')) return;
+  avPintar(AV && avErros < 5 ? AV : AV);
+}
+
+function renderAoVivo(){
+  avPintar(AV);
+  avAtualizar();
+  if (!avTimer) avTimer = setInterval(avAtualizar, AOVIVO_INTERVALO);
+}
+
+/* ============================================================
    navegação, rotas e arranque
    ============================================================ */
 const ICONS = {
+  aovivo:  '<circle cx="12" cy="12" r="3.2"/><path d="M6.5 6.5a7.8 7.8 0 000 11M17.5 6.5a7.8 7.8 0 010 11"/>',
   corrida: '<path d="M3 15l5-6 4 4 6-8"/><path d="M15 5h4v4"/>',
   tabela:  '<path d="M3 6h18M3 12h18M3 18h18"/>',
   clubes:  '<path d="M5 20V10M12 20V4M19 20v-7"/>',
@@ -2826,6 +3032,7 @@ const ICONS = {
   mais:    '<circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/>'
 };
 const PAGES = [
+  {id:'aovivo',  label:'Ao vivo',       short:'Ao vivo', desc:'A rodada acontecendo agora'},
   {id:'corrida', label:'A corrida',     short:'Corrida', desc:'Quem leva o Brasileirão?'},
   {id:'tabela',  label:'Tabela',        short:'Tabela',  desc:'A classificação e a projeção'},
   {id:'clubes',  label:'Clube a clube', short:'Clubes',  desc:'O que está em jogo pra cada um'},
@@ -2836,9 +3043,9 @@ const PAGES = [
   {id:'palpite', label:'Seu palpite',   short:'Palpite', desc:'Sua chance contra a do modelo'},
   {id:'como',    label:'Como funciona', short:'Modelo',  desc:'A metodologia em quatro passos'}
 ];
-const TABS = ['corrida', 'tabela', 'clubes', 'forca'];
+const TABS = ['aovivo', 'corrida', 'tabela', 'clubes'];
 const RENDERERS = {
-  corrida: renderCorrida, tabela: renderTabela, sorte: renderSorte, zebras: renderZebras,
+  aovivo: renderAoVivo, corrida: renderCorrida, tabela: renderTabela, sorte: renderSorte, zebras: renderZebras,
   clubes: renderClubes, time: renderTime, forca: renderForca, palpite: renderPalpite, como: renderComo
 };
 const RENDERED = new Set();
@@ -2882,6 +3089,7 @@ function route(){
   });
 
   if (!RENDERED.has(id)){ RENDERERS[id](); RENDERED.add(id); }
+  if (id === 'aovivo') avPintar(AV);
   if (id === 'time'){
     const k = (args[0] && T[args[0]]) ? args[0] : $('#teamPick').value;
     paintTeam(k);

@@ -165,6 +165,53 @@ validações diferentes do mesmo modelo, em silêncio, e a única
 forma de descobrir é alguém comparar na mão. Atualizar um sem o
 outro é pior que não atualizar nenhum.
 
+## Camada ao vivo (`src/ao_vivo.py`), separada do pipeline de proposito
+
+Acompanhamento da rodada em tempo real. Tres separacoes que NAO podem
+ser desfeitas por conveniencia:
+
+- **Nao grava parquet.** Le a API direto e so escreve
+  `docs/ao-vivo.json`. Se placar parcial entrasse em
+  `data/raw/matches.parquet`, o criterio "encerrado = placar nao-nulo"
+  daria um jogo de 1-0 aos 20 minutos como resultado final e isso
+  contaminaria o Elo e o historico inteiro, em silencio. O `ingest.py`
+  continua intocado e dono do historico.
+- **Nao regera o site.** `docs/index.html` tem ~290 KB; republicar a
+  cada minuto estouraria o limite de ~10 builds/hora do GitHub Pages.
+  O JSON vai pro branch orfao `ao-vivo` (force-push, um commit so) e o
+  site busca por `raw.githubusercontent.com`, que serve branch sem
+  build. Mudou o nome do repo ou do branch, mude `AOVIVO_URLS` no
+  template.
+- **Nao recalibra nada.** Mesmo K/HFA/nu, mesmo balde de placares,
+  mesmo Monte Carlo de `elo.py`. A unica coisa nova e
+  `elo.live_score_weights`.
+
+**Como o jogo em andamento entra na simulacao:** reponderacao bayesiana
+do balde de placares que ja existe, nao modelo de gol novo. Prior = o
+balde 2023-2025 com peso de classe vindo do Davidson pre-jogo;
+verossimilhanca = Binomial(gols finais, fracao do jogo corrida) avaliada
+no placar atual, assumindo gol aproximadamente uniforme no tempo. Os
+extremos caem sozinhos: `frac=0` devolve a probabilidade pre-jogo
+intacta, `frac=1` colapsa no placar atual. Isso e testado em
+`live_score_weights` e nao deve ser trocado por blend ad-hoc entre
+"prob pre-jogo" e "placar atual", que nao tem essa propriedade.
+
+**`frac` vem do minuto da API quando ele existe, senao do relogio de
+parede** (105 min de duracao, 90 + intervalo). O plano gratis da
+football-data.org pode nao mandar `minute`, e pode nao mandar placar
+parcial nenhum -- nesse caso a pagina ainda funciona, so que as
+projecoes andam a cada jogo que ENCERRA, nao a cada gol. Conferir com
+`python src/ao_vivo.py --once -v`, que imprime o cru da API por jogo em
+campo, antes de concluir que tem bug no condicionamento.
+
+**`simulate_remainder` ganhou `live=` opcional**, e o laco dele agora
+itera `(match_id, home, away)`. Sem `live`, comportamento identico ao
+de antes -- o pipeline normal passa direto. A media sobre simulacoes
+(`p_home.mean()`) usada no ramo ao vivo so e valida porque jogo em
+andamento e o PRIMEIRO da lista cronologica de restantes, entao o
+rating ainda e igual em todas as simulacoes. Se um dia algo reordenar
+`remaining`, essa premissa cai.
+
 ## Pipeline (ordem importa)
 
 ingest.py → elo.py → derived.py → build_site.py

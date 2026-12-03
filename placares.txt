@@ -1,0 +1,13 @@
+# Plano B: placar na mao, quando a API nao entrega durante o jogo.
+#
+# Uma linha por partida, assim:
+#     Gremio 1-0 Mirassol
+#     Internacional 0-2 Flamengo 55
+#
+# O numero no fim e o minuto (opcional, melhora a projecao). Nome pode
+# ser pedaco, sem acento, sem caixa. Linha com # na frente e ignorada.
+#
+# Da pra editar direto pelo GitHub no celular: a execucao do ao-vivo
+# puxa este arquivo do main a cada ciclo, entao salvar aqui aparece no
+# site em ate um minuto. Placar digitado ganha do que a API disser;
+# jogo que a API ja deu por encerrado nao e tocado.

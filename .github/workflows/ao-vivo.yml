@@ -74,6 +74,13 @@ jobs:
           primeiro=1
 
           while [ "$(date +%s)" -lt "$fim" ]; do
+            # Puxa placares.txt do main a cada ciclo: assim editar o
+            # arquivo pelo GitHub (ate pelo celular) entra na proxima
+            # passada, sem reiniciar a execucao.
+            git fetch -q origin main 2>/dev/null \
+              && git show origin/main:placares.txt > placares.txt 2>/dev/null \
+              || true
+
             if python src/ao_vivo.py --once; then
               git add -f docs/ao-vivo.json
               if [ "$primeiro" = "1" ]; then

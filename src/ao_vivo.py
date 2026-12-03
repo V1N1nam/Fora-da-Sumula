@@ -31,8 +31,10 @@ Uso:
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -150,6 +152,9 @@ def buscar_rodada(verbose: bool = False) -> tuple[pd.DataFrame, str]:
 
     df = pd.DataFrame(linhas).sort_values("utc_date").reset_index(drop=True)
     df["season"] = CURRENT_SEASON
+    # Plano B manual: entra ANTES de derivar home_goals, senao o placar
+    # digitado nao chegaria na tabela nem na simulacao.
+    aplicar_placares_manuais(df)
     # home_goals/away_goals so existem pra jogo ENCERRADO: e o que
     # played_through_round() consome pra montar rating e tabela reais.
     encerrado = df["estado"] == "encerrado"
@@ -157,6 +162,84 @@ def buscar_rodada(verbose: bool = False) -> tuple[pd.DataFrame, str]:
     df["away_goals"] = df["gv"].where(encerrado)
     df["date"] = pd.to_datetime(df["utc_date"])
     return df, data["matches"][0]["competition"]["name"] if data["matches"] else "Brasileirão"
+
+
+PLACARES = ROOT / "placares.txt"
+LINHA_PLACAR = re.compile(r"^(.+?)\s+(\d+)\s*[-x]\s*(\d+)\s+(.+?)(?:\s+(\d+))?$", re.I)
+
+
+def _casa_nome(alvo: str, df: pd.DataFrame) -> set[int]:
+    """Ids de clube cujo nome contem o texto digitado, sem acento e sem
+    caixa. 'gremio', 'Grêmio' e 'GREMIO FBPA' batem no mesmo clube."""
+    def limpa(s: str) -> str:
+        s = unicodedata.normalize("NFKD", str(s))
+        return "".join(c for c in s if not unicodedata.combining(c)).lower().strip()
+
+    alvo_l = limpa(alvo)
+    ids = set()
+    for col_id, col_nome in (("home_team_id", "home_team"), ("away_team_id", "away_team")):
+        for tid, nome in zip(df[col_id], df[col_nome]):
+            n = limpa(nome)
+            if alvo_l and (alvo_l in n or n in alvo_l):
+                ids.add(int(tid))
+    return ids
+
+
+def aplicar_placares_manuais(df: pd.DataFrame, caminho: Path = PLACARES) -> int:
+    """Plano B de quando a API nao entrega placar durante o jogo.
+
+    Le um arquivo de texto com uma linha por partida:
+
+        Gremio 1-0 Mirassol
+        Internacional 0-2 Flamengo 55
+
+    O numero solto no fim, se vier, e o minuto. Linha vazia ou comecando
+    com # e ignorada. Nome bate por pedaco, sem acento e sem caixa, nos
+    dois clubes da MESMA partida -- se o texto casar com zero ou mais de
+    uma partida, a linha e recusada com aviso em vez de chutar qual era.
+
+    Placar digitado aqui SEMPRE ganha do que a API disse, inclusive
+    marcando como em andamento um jogo que a API ainda da como agendado.
+    Jogo que a API ja deu por encerrado nao e tocado: resultado oficial
+    vale mais que digitacao.
+    """
+    if not caminho.exists():
+        return 0
+    aplicados = 0
+    for n, linha in enumerate(caminho.read_text(encoding="utf-8").splitlines(), 1):
+        linha = linha.strip()
+        if not linha or linha.startswith("#"):
+            continue
+        m = LINHA_PLACAR.match(linha)
+        if not m:
+            print(f"  placares.txt linha {n}: nao entendi {linha!r}, ignorando")
+            continue
+        casa_txt, gm, gv, fora_txt, minuto = m.groups()
+        casa, fora = _casa_nome(casa_txt, df), _casa_nome(fora_txt, df)
+        alvo = df[
+            df["home_team_id"].isin(casa) & df["away_team_id"].isin(fora)
+            & (df["estado"] != "encerrado")
+        ]
+        if len(alvo) != 1:
+            print(f"  placares.txt linha {n}: {linha!r} casou com {len(alvo)} partidas, ignorando")
+            continue
+        i = alvo.index[0]
+        df.loc[i, ["gm", "gv", "estado"]] = [int(gm), int(gv), "ao_vivo"]
+        df.loc[i, "minuto"] = int(minuto) if minuto else None
+        frac = fracao_corrida(df.loc[i, "kickoff"], int(minuto) if minuto else None, "IN_PLAY")
+        if not minuto and (int(gm) or int(gv)) and frac < 0.5:
+            # Digitou placar com gol, mas o relogio de parede ainda diz
+            # "mal comecou" (jogo atrasou, ou ele esta adiantando o
+            # placar). Sem minuto, fracao perto de zero faria o modelo
+            # tratar o placar como final, que e forte demais. Metade do
+            # jogo e o palpite menos comprometido.
+            # shortcut: chute fixo; some assim que a linha vier com minuto.
+            frac = 0.5
+        df.loc[i, "frac"] = frac
+        aplicados += 1
+    if aplicados:
+        print(f"  {aplicados} placar(es) de placares.txt aplicados por cima da API")
+    return aplicados
 
 
 def rodada_em_foco(df: pd.DataFrame) -> int:

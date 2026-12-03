@@ -179,8 +179,13 @@ def _casa_nome(alvo: str, df: pd.DataFrame) -> set[int]:
     ids = set()
     for col_id, col_nome in (("home_team_id", "home_team"), ("away_team_id", "away_team")):
         for tid, nome in zip(df[col_id], df[col_nome]):
-            n = limpa(nome)
-            if alvo_l and (alvo_l in n or n in alvo_l):
+            # O nome popular tambem conta: a API chama os dois Atleticos
+            # de "Mineiro" e "Paranaense", e ninguem digita isso.
+            candidatos = [limpa(nome)]
+            apelido = SHORT_NAME_OVERRIDES.get(int(tid))
+            if apelido:
+                candidatos.append(limpa(apelido))
+            if alvo_l and any(alvo_l in n or n in alvo_l for n in candidatos):
                 ids.add(int(tid))
     return ids
 

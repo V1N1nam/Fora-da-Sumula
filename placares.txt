@@ -1,13 +1,35 @@
-# Plano B: placar na mao, quando a API nao entrega durante o jogo.
+# PLACAR NA MAO, rodada 38. Todos os 10 jogos, 21:30.
 #
-# Uma linha por partida, assim:
-#     Gremio 1-0 Mirassol
-#     Internacional 0-2 Flamengo 55
+# COMO USAR: tira o # da frente do jogo e poe o placar e o minuto.
+#     antes:  # Gremio 0-0 Mirassol 0
+#     depois:   Gremio 1-0 Mirassol 67
 #
-# O numero no fim e o minuto (opcional, melhora a projecao). Nome pode
-# ser pedaco, sem acento, sem caixa. Linha com # na frente e ignorada.
+# Salvar aqui no GitHub aparece no site em ate um minuto.
 #
-# Da pra editar direto pelo GitHub no celular: a execucao do ao-vivo
-# puxa este arquivo do main a cada ciclo, entao salvar aqui aparece no
-# site em ate um minuto. Placar digitado ganha do que a API disser;
-# jogo que a API ja deu por encerrado nao e tocado.
+# O minuto no fim importa: e ele que diz ao modelo o quanto aquele
+# placar ainda pode virar. Sem minuto, ele assume metade de jogo.
+#
+# Linha com # na frente e ignorada, entao jogo que voce nao mexer
+# continua vindo da API normalmente. Placar digitado aqui ganha do
+# que a API disser, EXCETO jogo que ela ja deu por encerrado.
+#
+# Se a API estiver entregando placar ao vivo sozinha, nao mexe em
+# nada: cada linha que voce destravar aqui passa a mandar naquele
+# jogo, e se esquecer dela desatualizada o jogo congela no que voce
+# digitou.
+#
+# PRIORIDADE DE HOJE: o Z4 esta em aberto entre Internacional,
+# Botafogo, Gremio e Mirassol. Se nao for digitar tudo, digita so
+# Cruzeiro x Internacional, Gremio x Mirassol e Santos x Botafogo.
+
+# Cruzeiro 0-0 Internacional 0
+# Grêmio 0-0 Mirassol 0
+# Santos 0-0 Botafogo 0
+
+# Athletico-PR 0-0 São Paulo 0
+# Bahia 0-0 Atlético-MG 0
+# Bragantino 0-0 Fluminense 0
+# Flamengo 0-0 Chapecoense 0
+# Palmeiras 0-0 Coritiba 0
+# Clube do Remo 0-0 Corinthians 0
+# Vasco da Gama 0-0 Vitória 0
